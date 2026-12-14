@@ -18,6 +18,8 @@ api.TmkTranslationGlobalConfig sampleGlobalConfig(
   return api.TmkTranslationGlobalConfig(
     appId: resolvedAppId,
     appSecret: resolvedAppSecret,
+    // 与原生 Demo 统一标记示例请求，正式应用可省略此项以使用默认标签。
+    deviceModel: api.TmkTranslationGlobalConfig.testDeviceModel,
     networkEnvironment: api.TmkTranslationNetworkEnvironment.fromValue(
       settings.networkEnvironment,
     ),

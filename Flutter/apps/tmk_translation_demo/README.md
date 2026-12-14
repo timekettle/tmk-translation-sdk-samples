@@ -19,19 +19,34 @@ Demo 是独立第三方黑盒消费者。它只通过
 
 ## 公开依赖
 
-目标制品为 `1.3.1-rc.4`。`pubspec.lock` 锁定 pub.dev 发布的 RC4，
-iOS `Podfile.lock` 锁定对应的原生 RC4；验证时不使用本地 path 覆盖。
-开发联调可以在本机使用未提交的 `pubspec_overrides.yaml` path 依赖；该文件不得提交。
-Android 原生依赖从 Maven Central 和公共 Jiagouyun Maven 解析，iOS 原生依赖从 CocoaPods
-CDN/Trunk 解析；凭据只通过本地构建环境注入。
+示例使用 pub.dev 发布的 `tmk_translation_flutter` 1.4.1，Android 和 iOS 原生 SDK 均为 1.4.1。
+在本目录执行 `flutter pub get`，保留 `pubspec.lock` 中的包校验值。请勿提交本地依赖覆盖文件。
 
-Android 工程需要在实际生效的 Gradle 仓库配置中加入：
+iOS 17.0 及以上版本通过 CocoaPods 集成。项目的 `ios/Podfile` 优先使用
+[Timekettle 公开 Spec 仓库](https://github.com/timekettle/TmkTranslationSDK-iOS)，
+其余依赖使用 CocoaPods CDN。首次构建时在 `ios/` 下执行 `pod install --repo-update`。
+模拟器请选择 Apple Silicon 上的 arm64 目标。
+
+Android 要求 API 28 及以上版本。Gradle 仓库配置需要同时包含 Maven Central 和公共 Jiagouyun Maven。
 
 ```kotlin
-maven(url = "https://mvnrepo.jiagouyun.com/repository/maven-releases")
+repositories {
+    google()
+    mavenCentral()
+    maven(url = "https://mvnrepo.jiagouyun.com/repository/maven-releases")
+}
 ```
 
 企业网络若启用仓库白名单，需要允许访问 `mvnrepo.jiagouyun.com`。
+
+## 示例请求标签
+
+`lib/src/tmk_translation_api_adapter.dart` 的 `sampleGlobalConfig` 在初始化时传入
+`deviceModel: api.TmkTranslationGlobalConfig.testDeviceModel`，将 Demo 请求标记为
+`saas-test`。切换网络环境不会改变该标签。
+
+正式应用可省略 `deviceModel`，默认值为 `saas`。自定义标签只允许 ASCII 字母、数字、点、
+下划线和连字符。SDK 会移除首尾 ASCII 空白，空值或非法值会回退到默认标签。
 
 ## 主要能力
 
@@ -65,7 +80,7 @@ Plugin 只提供初始化、鉴权、Session、PCM 输入、翻译事件、模�
 会话通过 `createSession()` 自动启动；取消、结构化错误、Stream 保序和幂等释放由 SDK
 公共契约保证，Sample 不依赖固定翻译文本。
 
-## 运行到 iOS 设备
+## 运行到 Android 或 iOS 设备
 
 先确认设备：
 
@@ -73,11 +88,11 @@ Plugin 只提供初始化、鉴权、Session、PCM 输入、翻译事件、模�
 flutter devices
 ```
 
-运行到指定设备，例如 XR：
+将下方的占位符替换为目标设备 ID。
 
 ```bash
 cd Flutter/apps/tmk_translation_demo
-flutter run -d <device-id>
+flutter run -d "your_device_id"
 ```
 
 ## 凭证配置

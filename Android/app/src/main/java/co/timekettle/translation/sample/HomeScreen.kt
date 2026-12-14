@@ -45,9 +45,10 @@ private val OfflineColor = Color(0xFFE17055)
 private val AutoColor = Color(0xFF0984E3)
 private val MixColor = Color(0xFF6C5CE7)
 
-private enum class ScenarioType(val label: String, val icon: String, val hint: String) {
+internal enum class ScenarioType(val label: String, val icon: String, val hint: String) {
     LISTEN("收听模式", "👂", "收听外语内容，实时翻译"),
     ONE_TO_ONE("一对一对话", "💬", "双人面对面，双声道分离"),
+    ATOMIC("原子能力", "🧩", "ASR / MT / TTS · 独立调用"),
 }
 
 private data class ModeOption(
@@ -59,7 +60,7 @@ private data class ModeOption(
     val badgeColor: Color,
 )
 
-private object ModeId {
+internal object ModeId {
     const val ONLINE = "ONLINE"
     const val OFFLINE = "OFFLINE"
     const val CONCURRENT_ONE_TO_ONE = "CONCURRENT_ONE_TO_ONE"
@@ -80,12 +81,21 @@ private val MODE_OPTION_BY_ID = MODE_OPTIONS.associateBy { it.id }
 private val SCENARIO_MODES = mapOf(
     ScenarioType.LISTEN to listOf(ModeId.ONLINE, ModeId.OFFLINE),
     ScenarioType.ONE_TO_ONE to listOf(ModeId.ONLINE, ModeId.OFFLINE, ModeId.CONCURRENT_ONE_TO_ONE),
+    ScenarioType.ATOMIC to listOf(ModeId.OFFLINE),
 )
 
 private val SCENARIO_HINTS = mapOf(
     ScenarioType.LISTEN to "支持在线/离线模式",
     ScenarioType.ONE_TO_ONE to "支持在线/离线模式",
+    ScenarioType.ATOMIC to "仅支持离线模式",
 )
+
+internal fun homeAllowedModes(scenario: ScenarioType, concurrentSupported: Boolean): List<String> =
+    (SCENARIO_MODES[scenario] ?: listOf(ModeId.ONLINE))
+        .filterNot { it == ModeId.CONCURRENT_ONE_TO_ONE && !concurrentSupported }
+
+internal fun resolveHomeMode(allowedModes: List<String>, modeId: String): String =
+    modeId.takeIf { it in allowedModes } ?: allowedModes.firstOrNull() ?: ModeId.ONLINE
 
 internal fun isHomeModeEnabled(allowedModes: List<String>, modeId: String): Boolean {
     return modeId in allowedModes
@@ -145,7 +155,9 @@ class HomeScreen : Screen {
 
         // 语言选择：并发模式用在线列表（BCP-47）；离线单模式用离线列表；其余用在线列表。
         // 一对一场景额外请求离线列表，用于判断 base code 是否支持离线（不受当前 mode 影响，避免死锁）。
-        val langUiState = if (modeId == ModeId.OFFLINE) {
+        // 场景限制先于语言列表选择，避免选中原子能力后的首帧仍使用在线语言。
+        val scenarioModeId = resolveHomeMode(homeAllowedModes(scenario, concurrentSupported = true), modeId)
+        val langUiState = if (scenarioModeId == ModeId.OFFLINE) {
             rememberOfflineLanguageOptions()
         } else {
             rememberOnlineLanguageOptions()
@@ -161,9 +173,8 @@ class HomeScreen : Screen {
             sourceLang.baseLanguageCode() in offlineBaseCodes &&
             targetLang.baseLanguageCode() in offlineBaseCodes
 
-        val allowedModes = (SCENARIO_MODES[scenario] ?: listOf(ModeId.ONLINE))
-            .filterNot { it == ModeId.CONCURRENT_ONE_TO_ONE && !concurrentSupported }
-        val effectiveModeId = modeId.takeIf { it in allowedModes } ?: allowedModes.firstOrNull() ?: ModeId.ONLINE
+        val allowedModes = homeAllowedModes(scenario, concurrentSupported)
+        val effectiveModeId = resolveHomeMode(allowedModes, modeId)
         val effectiveMode = MODE_OPTION_BY_ID[effectiveModeId] ?: MODE_OPTIONS.first()
         val startLabel = "开始${effectiveMode.label}"
 
@@ -374,8 +385,9 @@ class HomeScreen : Screen {
     }
 }
 
-private fun resolveScreen(scenario: ScenarioType, modeId: String, srcLang: String, tgtLang: String): Screen {
+internal fun resolveScreen(scenario: ScenarioType, modeId: String, srcLang: String, tgtLang: String): Screen {
     return when {
+        scenario == ScenarioType.ATOMIC -> AtomicDemoScreen(source = srcLang, target = tgtLang)
         modeId == ModeId.CONCURRENT_ONE_TO_ONE && scenario == ScenarioType.ONE_TO_ONE ->
             ConcurrentOneToOneScreen(leftLang = tgtLang, rightLang = srcLang)
         modeId == ModeId.OFFLINE && scenario == ScenarioType.LISTEN -> OfflineListenScreen(srcLang, tgtLang)
@@ -394,6 +406,18 @@ private fun SectionTitle(text: String) {
 
 @Composable
 private fun ScenarioCard(s: ScenarioType, selected: Boolean, onClick: () -> Unit) {
+    ScenarioCard(icon = s.icon, title = s.label, subtitle = s.hint, selected = selected, onClick = onClick)
+}
+
+@Composable
+private fun ScenarioCard(
+    icon: String,
+    title: String,
+    subtitle: String,
+    selected: Boolean = false,
+    showsCheck: Boolean = true,
+    onClick: () -> Unit,
+) {
     val border = if (selected) AccentColor else BorderColor
     val bg = if (selected) AccentColor.copy(alpha = .08f) else CardColor
     Box(
@@ -406,13 +430,13 @@ private fun ScenarioCard(s: ScenarioType, selected: Boolean, onClick: () -> Unit
             .padding(14.dp, 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(s.icon, fontSize = 28.sp)
+            Text(icon, fontSize = 28.sp)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(s.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextColor)
-                Text(s.hint, fontSize = 11.sp, color = TextDim)
+                Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextColor)
+                Text(subtitle, fontSize = 11.sp, color = TextDim)
             }
-            Box(
+            if (showsCheck) Box(
                 Modifier.size(20.dp).clip(CircleShape)
                     .background(if (selected) AccentColor else Color.Transparent)
                     .then(if (!selected) Modifier.background(Color.Transparent) else Modifier),
@@ -469,9 +493,7 @@ private fun ModeCard(m: ModeOption, selected: Boolean, enabled: Boolean, modifie
             .clip(shape)
             .background(if (enabled) bg else CardColor)
             .border(2.dp, if (enabled) border else BorderColor, shape)
-            .then(
-                if (enabled) Modifier.clickable(onClick = onClick) else Modifier
-            ),
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Column(

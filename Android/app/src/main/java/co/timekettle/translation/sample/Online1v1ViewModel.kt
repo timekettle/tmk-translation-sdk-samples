@@ -15,7 +15,6 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import co.timekettle.translation.Cancelable
-import co.timekettle.offlinesdk.vad.VadDetector
 import co.timekettle.translation.config.TmkCreateChannelOptions
 import co.timekettle.translation.config.TmkTransChannelConfig
 import co.timekettle.translation.config.TmkTransGlobalConfig
@@ -61,7 +60,6 @@ class Online1v1ViewModel @Inject constructor(
         private const val SAMPLE_RATE = OneToOneDemoDefaults.sampleRate
         private const val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
         private const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
-        private const val SPEECH_START_TRACE_MIN_INTERVAL_MS = 6_000L
     }
 
     private data class StartupTiming(
@@ -87,8 +85,6 @@ class Online1v1ViewModel @Inject constructor(
         sampleRate = SAMPLE_RATE,
         onPlaybackChannelsChanged = { _playbackChannels.value = it },
     )
-    private var leftVadDetector: VadDetector? = null
-    private var rightVadDetector: VadDetector? = null
     @Volatile private var isRecording = false
     private val lifecycleGate = DemoConversationLifecycleGate()
     private val pageSessionId = AtomicInteger(0)
@@ -120,24 +116,8 @@ class Online1v1ViewModel @Inject constructor(
     private val wifiSpeedProbe = DemoWifiSpeedProbe()
     private val _wifiSpeed = MutableStateFlow(DemoWifiSpeedSnapshot())
     val wifiSpeed: StateFlow<DemoWifiSpeedSnapshot> = _wifiSpeed.asStateFlow()
-    private val speechDebounceLock = Any()
-    private var lastSpeechStartSpeechAtMs: Long = 0
 
-    // 左声道 speechMarker & 计时
-    private var leftSpeechMarker: String? = null
-    private var leftVadStartMs: Long = 0
-    private var leftFirstAsrMs: Long = 0
-    private var leftFirstMtMs: Long = 0
-    private var leftFirstTtsMs: Long = 0
-    @Volatile private var pendingMetadataLeft: ByteArray? = null
 
-    // 右声道 speechMarker & 计时
-    private var rightSpeechMarker: String? = null
-    private var rightVadStartMs: Long = 0
-    private var rightFirstAsrMs: Long = 0
-    private var rightFirstMtMs: Long = 0
-    private var rightFirstTtsMs: Long = 0
-    @Volatile private var pendingMetadataRight: ByteArray? = null
 
     private val idleChannelSnapshot = TmkTranslationChannelStateSnapshot(
         state = TmkTranslationChannelState.IDLE,
@@ -423,44 +403,10 @@ class Online1v1ViewModel @Inject constructor(
         publishBubbles()
     }
 
-    private fun buildMetadataBytes(ch: String): ByteArray {
-        val sdf = java.text.SimpleDateFormat("HHmmss", java.util.Locale.getDefault())
-        val t = sdf.format(java.util.Date())
-        return byteArrayOf(ch.toByte(), t.substring(0, 2).toByte(), t.substring(2, 4).toByte(), t.substring(4, 6).toByte())
-    }
 
-    private fun metadataToSpeechMarker(m: ByteArray): String =
-        m[0].toString() + m.drop(1).joinToString("") { String.format("%02d", it) }
 
-    private fun shouldSendSpeechStartSpeech(nowMs: Long): Boolean {
-        synchronized(speechDebounceLock) {
-            if (lastSpeechStartSpeechAtMs != 0L &&
-                nowMs - lastSpeechStartSpeechAtMs <= SPEECH_START_TRACE_MIN_INTERVAL_MS
-            ) {
-                return false
-            }
-            lastSpeechStartSpeechAtMs = nowMs
-            return true
-        }
-    }
 
-    private fun resetLeftSpeech() {
-        leftSpeechMarker = null
-        leftVadStartMs = 0
-        leftFirstAsrMs = 0
-        leftFirstMtMs = 0
-        leftFirstTtsMs = 0
-        pendingMetadataLeft = null
-    }
 
-    private fun resetRightSpeech() {
-        rightSpeechMarker = null
-        rightVadStartMs = 0
-        rightFirstAsrMs = 0
-        rightFirstMtMs = 0
-        rightFirstTtsMs = 0
-        pendingMetadataRight = null
-    }
 
     fun initSDK() {
         // 退出竞态守卫:页面已退出(released)时不得再初始化/建房。退出瞬间若有并发的 startTranslation/回调
@@ -861,16 +807,7 @@ class Online1v1ViewModel @Inject constructor(
 
             if (!isFinal) return
 
-            val now = System.currentTimeMillis()
-            if (ch == "left" && leftSpeechMarker != null && leftFirstAsrMs == 0L) {
-                leftFirstAsrMs = now
-                addLog("ASR [final]:L $text | speechMarker=$leftSpeechMarker ASR=${now - leftVadStartMs}ms")
-            } else if (ch == "right" && rightSpeechMarker != null && rightFirstAsrMs == 0L) {
-                rightFirstAsrMs = now
-                addLog("ASR [final]:R $text | speechMarker=$rightSpeechMarker ASR=${now - rightVadStartMs}ms")
-            } else {
-                addLog("ASR [ch=$ch final=$isFinal]: $text")
-            }
+            addLog("ASR [ch=$ch final=$isFinal]: $text")
         }
 
         override fun onTranslate(
@@ -888,16 +825,7 @@ class Online1v1ViewModel @Inject constructor(
 
             if (!isFinal) return
 
-            val now = System.currentTimeMillis()
-            if (ch == "left" && leftSpeechMarker != null && leftFirstMtMs == 0L) {
-                leftFirstMtMs = now
-                addLog("MT [final]:L $text | speechMarker=$leftSpeechMarker MT=${now - leftVadStartMs}ms")
-            } else if (ch == "right" && rightSpeechMarker != null && rightFirstMtMs == 0L) {
-                rightFirstMtMs = now
-                addLog("MT [final]:R $text | speechMarker=$rightSpeechMarker MT=${now - rightVadStartMs}ms")
-            } else {
-                addLog("MT [ch=$ch final=$isFinal]: $text")
-            }
+            addLog("MT [ch=$ch final=$isFinal]: $text")
         }
 
         override fun onAudioDataReceive(
@@ -958,16 +886,6 @@ class Online1v1ViewModel @Inject constructor(
             if (eventName == "online_tts_state") {
                 applyTtsHighlight(args)
                 return
-            }
-            if (eventName != "tts_metadata_received") return
-            val rid = args as? String ?: return
-            val now = System.currentTimeMillis()
-            if (rid == leftSpeechMarker && leftFirstTtsMs == 0L) {
-                leftFirstTtsMs = now
-                addLog("TTS metadata L | speechMarker=$rid 总=${now - leftVadStartMs}ms")
-            } else if (rid == rightSpeechMarker && rightFirstTtsMs == 0L) {
-                rightFirstTtsMs = now
-                addLog("TTS metadata R | speechMarker=$rid 总=${now - rightVadStartMs}ms")
             }
         }
 
@@ -1051,8 +969,8 @@ class Online1v1ViewModel @Inject constructor(
         blueSessionByChannel.clear()
         blueChunkByChannel.clear()
         _bubbles.value = emptyList()
-        resetLeftSpeech()
-        resetRightSpeech()
+
+
         resetNetworkStats()
     }
 
@@ -1098,29 +1016,6 @@ class Online1v1ViewModel @Inject constructor(
         _captureSampleRate.value = SAMPLE_RATE
         _captureChannels.value = 2
 
-        rightVadDetector = VadDetector(sampleRate = SAMPLE_RATE).apply {
-            setCallback(object : VadDetector.Callback {
-                override fun onVadStart() {
-                    val nowMs = System.currentTimeMillis()
-                    resetRightSpeech()
-                    if (!shouldSendSpeechStartSpeech(nowMs)) {
-                        addLog("VAD R → 开始说话 speechMarker skipped by debounce")
-                        return
-                    }
-                    val m = buildMetadataBytes("2")
-                    rightSpeechMarker = metadataToSpeechMarker(m)
-                    rightVadStartMs = nowMs - (rightVadDetector?.getVadBeginDurationMs() ?: 0)
-                    rightFirstAsrMs = 0; rightFirstMtMs = 0; rightFirstTtsMs = 0
-                    pendingMetadataRight = m
-                    addLog("VAD R → 开始说话 speechMarker=$rightSpeechMarker")
-                }
-                override fun onVadEnd() {
-                    val tid = rightSpeechMarker ?: return
-                    addLog("VAD R → 停止说话 speechMarker=$tid 持续${System.currentTimeMillis() - rightVadStartMs}ms")
-                }
-            })
-            init()
-        }
 
         recordingThread = Thread({
             val samplesPer20ms = 320
@@ -1132,7 +1027,7 @@ class Online1v1ViewModel @Inject constructor(
 
             while (isRecording && isActiveSession(sessionId)) {
                 // 对齐 iOS Demo：左声道资产 PCM 播完后先推 3 秒静音，再从头循环。
-                val startsNewLeftCycle = leftLoopBuffer.fillNextLoopChunk(leftBuf)
+                leftLoopBuffer.fillNextLoopChunk(leftBuf)
 
                 var ro = 0
                 while (ro < bytesPerCh && isRecording) {
@@ -1140,8 +1035,6 @@ class Online1v1ViewModel @Inject constructor(
                     if (r > 0) ro += r
                 }
 
-                // 对齐 iOS Demo：在线一对一只用右声道麦克风触发 speechMarker。
-                rightVadDetector?.pushAudioBytes(rightBuf)
 
                 // 交织成立体声
                 var si = 0
@@ -1154,24 +1047,14 @@ class Online1v1ViewModel @Inject constructor(
                     si += 4
                 }
 
-                val leftCycleMetadata = if (startsNewLeftCycle) {
-                    buildLeftFileCycleMetadata()
-                } else {
-                    null
-                }
 
                 if (_audioMode.value == TmkDialogConversationAudioMode.LOW_LATENCY) {
                     // 双 UID:左右各推单声道,分别绑定各自连接 track(对齐 iOS pushStreamAudioData(_:speakerChannel:))。
-                    // metadata 各归各通道:左声道循环起点 metadata 走左,右声道 VAD speechMarker metadata 走右。
-                    channel?.pushStreamAudioData(leftBuf, SpeakerChannel.LEFT, leftCycleMetadata)
-                    val rightMeta = pendingMetadataRight
-                    pendingMetadataRight = null
-                    channel?.pushStreamAudioData(rightBuf, SpeakerChannel.RIGHT, rightMeta)
+                    channel?.pushStreamAudioData(leftBuf, SpeakerChannel.LEFT)
+                    channel?.pushStreamAudioData(rightBuf, SpeakerChannel.RIGHT)
                 } else {
                     // 标准单 UID:交织立体声整块推流,SDK 内部按混合双声道处理。
-                    val extra = leftCycleMetadata ?: pendingMetadataRight
-                    if (leftCycleMetadata == null && pendingMetadataRight != null) pendingMetadataRight = null
-                    channel?.pushStreamAudioData(stereoBuf, 2, extra)
+                    channel?.pushStreamAudioData(stereoBuf, 2, null)
                 }
             }
         }, "$TAG-Recorder").apply { start() }
@@ -1187,17 +1070,6 @@ class Online1v1ViewModel @Inject constructor(
         }
     }
 
-    private fun buildLeftFileCycleMetadata(): ByteArray {
-        val metadata = buildMetadataBytes("1")
-        val speechMarker = metadataToSpeechMarker(metadata)
-        leftSpeechMarker = speechMarker
-        leftVadStartMs = System.currentTimeMillis()
-        leftFirstAsrMs = 0
-        leftFirstMtMs = 0
-        leftFirstTtsMs = 0
-        addLog("左路PCM新一轮开始 speechMarker=$speechMarker")
-        return metadata
-    }
 
     /**
      * 切换本机播放音源(左路/右路翻译)。改字段 + 停止当前帧/播放线程(避免残留反声道数据)+ 刷新 UI,不触碰 RTC。
@@ -1219,8 +1091,6 @@ class Online1v1ViewModel @Inject constructor(
 
     private fun stopAudioCapture() {
         isRecording = false
-        leftVadDetector?.release(); leftVadDetector = null
-        rightVadDetector?.release(); rightVadDetector = null
         try {
             audioRecord?.stop()
             audioRecord?.release()

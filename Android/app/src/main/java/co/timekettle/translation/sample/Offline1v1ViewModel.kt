@@ -12,7 +12,6 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import co.timekettle.translation.Cancelable
-import co.timekettle.offlinesdk.vad.VadDetector
 import co.timekettle.translation.config.TmkTransChannelConfig
 import co.timekettle.translation.config.TmkTranslationRoomConfig
 import co.timekettle.translation.core.AbstractChannelEngine
@@ -67,27 +66,13 @@ class Offline1v1ViewModel @Inject constructor(
     private var channel: TmkTranslationChannel? = null
     private var speakerCancelable: Cancelable? = null
     private var audioRecord: AudioRecord? = null
-    private var rightVadDetector: VadDetector? = null
     @Volatile private var isRecording = false
     @Volatile private var released = false
     @Volatile private var userCancelledDownload = false
     // 因切换通道模式重建通道的场景:若切换前正在收听,重建就绪后自动恢复收听(对齐在线一对一)。
     @Volatile private var pendingAutoStartAfterRecreate = false
 
-    // 左声道 speechMarker
-    private var leftSpeechMarker: String? = null
-    private var leftVadStartMs: Long = 0
-    private var leftFirstAsrMs: Long = 0
-    private var leftFirstMtMs: Long = 0
-    private var leftFirstTtsMs: Long = 0
 
-    // 右声道 speechMarker
-    private var rightSpeechMarker: String? = null
-    @Volatile private var pendingRightMetadata: ByteArray? = null
-    private var rightVadStartMs: Long = 0
-    private var rightFirstAsrMs: Long = 0
-    private var rightFirstMtMs: Long = 0
-    private var rightFirstTtsMs: Long = 0
 
     // 下行 TTS 播放由统一封装类驱动:按播放音源只播一路,对齐 iOS。
     private val ttsCoordinator = DemoTtsPlaybackCoordinator(
@@ -531,22 +516,6 @@ class Offline1v1ViewModel @Inject constructor(
         }
     }
 
-    private fun buildSpeechMetadata(channel: Int, isSpeechSegmentStart: Boolean = false): Pair<ByteArray, String> {
-        val now = java.util.Calendar.getInstance()
-        val hour = now.get(java.util.Calendar.HOUR_OF_DAY)
-        val minute = now.get(java.util.Calendar.MINUTE)
-        val second = now.get(java.util.Calendar.SECOND)
-        // 第五字节仅离线引擎消费：1 表示 VAD/synthetic speech-start，缺失保持历史 trace-only 协议。
-        val metadata = byteArrayOf(
-            channel.toByte(),
-            hour.toByte(),
-            minute.toByte(),
-            second.toByte(),
-            if (isSpeechSegmentStart) 1 else 0,
-        )
-        val speechMarker = String.format(java.util.Locale.US, "%d%02d%02d%02d", channel, hour, minute, second)
-        return metadata to speechMarker
-    }
 
     fun downloadModels(
         scenarioForPackages: OfflineScenarioOption = _scenarioOption.value,
@@ -1032,9 +1001,9 @@ class Offline1v1ViewModel @Inject constructor(
     private fun clearConversation() {
         bubbleAssembler.clear()
         _bubbles.value = emptyList()
-        leftSpeechMarker = null; leftVadStartMs = 0; leftFirstAsrMs = 0; leftFirstMtMs = 0; leftFirstTtsMs = 0
-        rightSpeechMarker = null; pendingRightMetadata = null
-        rightVadStartMs = 0; rightFirstAsrMs = 0; rightFirstMtMs = 0; rightFirstTtsMs = 0
+
+
+
     }
 
     /**
@@ -1099,12 +1068,7 @@ class Offline1v1ViewModel @Inject constructor(
             DemoConversationEventAdapter.makeOfflineRecognizedEvent(r, isFinal, src, dst)?.let { bubbleAssembler.consume(it) }
             publishBubbles()
             if (!isFinal) return
-            val now = System.currentTimeMillis()
-            if (ch == "left" && leftSpeechMarker != null && leftFirstAsrMs == 0L) {
-                leftFirstAsrMs = now; addLog("ASR [final]:L $text | speechMarker=$leftSpeechMarker ASR=${now - leftVadStartMs}ms")
-            } else if (ch == "right" && rightSpeechMarker != null && rightFirstAsrMs == 0L) {
-                rightFirstAsrMs = now; addLog("ASR [final]:R $text | speechMarker=$rightSpeechMarker ASR=${now - rightVadStartMs}ms")
-            } else addLog("ASR [ch=$ch final=$isFinal]: $text")
+            addLog("ASR [ch=$ch final=$isFinal]: $text")
         }
 
         override fun onTranslate(fromEngine: AbstractChannelEngine?, r: co.timekettle.translation.model.Result<String>?, isFinal: Boolean) {
@@ -1116,24 +1080,10 @@ class Offline1v1ViewModel @Inject constructor(
             DemoConversationEventAdapter.makeOfflineTranslatedEvent(r, isFinal, src, dst)?.let { bubbleAssembler.consume(it) }
             publishBubbles()
             if (!isFinal) return
-            val now = System.currentTimeMillis()
-            if (ch == "left" && leftSpeechMarker != null && leftFirstMtMs == 0L) {
-                leftFirstMtMs = now; addLog("MT [final]:L $text | speechMarker=$leftSpeechMarker MT=${now - leftVadStartMs}ms")
-            } else if (ch == "right" && rightSpeechMarker != null && rightFirstMtMs == 0L) {
-                rightFirstMtMs = now; addLog("MT [final]:R $text | speechMarker=$rightSpeechMarker MT=${now - rightVadStartMs}ms")
-            } else addLog("MT [ch=$ch final=$isFinal]: $text")
+            addLog("MT [ch=$ch final=$isFinal]: $text")
         }
 
         override fun onAudioDataReceive(fromEngine: AbstractChannelEngine?, r: co.timekettle.translation.model.Result<String>?, data: ByteArray, channelCount: Int) {
-            val ch = normalizeChannel(r?.extraData?.get("channel"))
-            val now = System.currentTimeMillis()
-            if (ch == "left" && leftSpeechMarker != null && leftFirstTtsMs == 0L && data.isNotEmpty()) {
-                leftFirstTtsMs = now; val t = now - leftVadStartMs
-                addLog("TTS L 首包 | speechMarker=$leftSpeechMarker 总=${t}ms ASR=${leftFirstAsrMs - leftVadStartMs}ms MT=${leftFirstMtMs - leftVadStartMs}ms")
-            } else if (ch == "right" && rightSpeechMarker != null && rightFirstTtsMs == 0L && data.isNotEmpty()) {
-                rightFirstTtsMs = now; val t = now - rightVadStartMs
-                addLog("TTS R 首包 | speechMarker=$rightSpeechMarker 总=${t}ms ASR=${rightFirstAsrMs - rightVadStartMs}ms MT=${rightFirstMtMs - rightVadStartMs}ms")
-            }
             ttsCoordinator.handleAudioData(r, data, channelCount)
         }
 
@@ -1189,22 +1139,6 @@ class Offline1v1ViewModel @Inject constructor(
         audioRecord?.startRecording()
         addLog("双声道推流已开始 (左:资产PCM, 右:麦克风)")
 
-        rightVadDetector = VadDetector(sampleRate = SAMPLE_RATE).apply {
-            setCallback(object : VadDetector.Callback {
-                override fun onVadStart() {
-                    val (metadata, speechMarker) = buildSpeechMetadata(channel = 2, isSpeechSegmentStart = true)
-                    pendingRightMetadata = metadata
-                    rightSpeechMarker = speechMarker
-                    rightVadStartMs = System.currentTimeMillis() - (rightVadDetector?.getVadBeginDurationMs() ?: 0)
-                    rightFirstAsrMs = 0; rightFirstMtMs = 0; rightFirstTtsMs = 0
-                    addLog("VAD R → 开始说话 speechMarker=$rightSpeechMarker")
-                }
-                override fun onVadEnd() {
-                    val tid = rightSpeechMarker ?: return
-                    addLog("VAD R → 停止说话 speechMarker=$tid 持续${System.currentTimeMillis() - rightVadStartMs}ms")
-                }
-            }); init()
-        }
 
         Thread {
             val samplesPer20ms = 320
@@ -1223,25 +1157,16 @@ class Offline1v1ViewModel @Inject constructor(
                 }
 
                 // 对齐 iOS Demo：左声道资产 PCM 播完后先推 3 秒静音，再从头循环。
-                val startsNewLeftCycle = leftLoopBuffer.fillNextLoopChunk(pcmBuf)
+                leftLoopBuffer.fillNextLoopChunk(pcmBuf)
 
                 val leftBuf = pcmBuf
                 val rightBuf = micBuf
 
-                val leftCycleMetadata = if (startsNewLeftCycle) {
-                    buildLeftFileCycleMetadata()
-                } else {
-                    null
-                }
-                rightVadDetector?.pushAudioBytes(rightBuf)
 
                 if (_offlineAudioChannelMode.value == TmkOfflineAudioChannelMode.MONO) {
                     // 低延迟:左右各推单声道,分别送入各自离线管道(对齐 iOS pushStreamAudioData(_:speakerChannel:))。
-                    // metadata 各归各通道:左声道循环起点 metadata 走左,右声道 VAD speechMarker metadata 走右。
-                    channel?.pushStreamAudioData(leftBuf, SpeakerChannel.LEFT, leftCycleMetadata)
-                    val rightMeta = pendingRightMetadata
-                    pendingRightMetadata = null
-                    channel?.pushStreamAudioData(rightBuf, SpeakerChannel.RIGHT, rightMeta)
+                    channel?.pushStreamAudioData(leftBuf, SpeakerChannel.LEFT)
+                    channel?.pushStreamAudioData(rightBuf, SpeakerChannel.RIGHT)
                 } else {
                     // 标准:交织成立体声整块推流,SDK 内部拆分 + 混音器合成立体声返回。
                     var si = 0
@@ -1253,11 +1178,7 @@ class Offline1v1ViewModel @Inject constructor(
                         stereoBuf[si + 3] = rightBuf[bi + 1]
                         si += 4
                     }
-                    val metadata = leftCycleMetadata ?: pendingRightMetadata
-                    if (leftCycleMetadata == null && pendingRightMetadata != null) {
-                        pendingRightMetadata = null
-                    }
-                    channel?.pushStreamAudioData(stereoBuf, 2, metadata)
+                    channel?.pushStreamAudioData(stereoBuf, 2, null)
                 }
             }
         }.start()
@@ -1273,21 +1194,9 @@ class Offline1v1ViewModel @Inject constructor(
         }
     }
 
-    private fun buildLeftFileCycleMetadata(): ByteArray {
-        val (metadata, speechMarker) = buildSpeechMetadata(channel = 1, isSpeechSegmentStart = true)
-        leftSpeechMarker = speechMarker
-        leftVadStartMs = System.currentTimeMillis()
-        leftFirstAsrMs = 0
-        leftFirstMtMs = 0
-        leftFirstTtsMs = 0
-        addLog("左路PCM新一轮开始 speechMarker=$speechMarker")
-        return metadata
-    }
 
     private fun stopRecording() {
         isRecording = false
-        rightVadDetector?.release(); rightVadDetector = null
-        pendingRightMetadata = null
         try {
             audioRecord?.stop()
             audioRecord?.release()
