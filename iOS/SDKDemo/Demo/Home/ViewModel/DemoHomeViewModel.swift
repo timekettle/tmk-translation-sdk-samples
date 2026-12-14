@@ -22,9 +22,25 @@ enum DemoHomeLanguageSelectionResult: Equatable {
 }
 
 final class DemoHomeViewModel {
+    // No actor-bound cleanup: avoid the isolated-deinit back-deployment path.
+    nonisolated deinit {}
+
     @Published private(set) var state = DemoHomeViewState()
 
-    private static let languageCache = DemoHomeLanguageCache()
+    typealias LanguageLoader = (DemoLanguageSource, @escaping (Result<TmkLocaleListResponse, TmkTranslationError>) -> Void) -> Void
+    private static let sharedLanguageCache = DemoHomeLanguageCache()
+    private let languageCache: DemoHomeLanguageCache
+    private let languageLoader: LanguageLoader
+
+    init(languageCache: DemoHomeLanguageCache? = nil, languageLoader: @escaping LanguageLoader = { source, completion in
+        switch source {
+        case .online: _ = TmkTranslationSDK.shared.getOnlineSupportedLanguages(completion)
+        case .offline: _ = TmkTranslationSDK.shared.getOfflineSupportedLanguages(completion)
+        }
+    }) {
+        self.languageCache = languageCache ?? Self.sharedLanguageCache
+        self.languageLoader = languageLoader
+    }
 
     private var requestID = 0
     private var hasLoadedOnce = false
@@ -58,8 +74,10 @@ final class DemoHomeViewModel {
             loadOfflineLanguageSupport()
         }
         if state.selectedMode.isAvailable(for: scenario) == false {
-            state.selectedMode = .online
-            state.footerText = "正在准备在线语言列表..."
+            state.selectedMode = scenario == .atomic ? .offline : .online
+            shouldRetryOnlineLanguagesOnBecomeActive = false
+            lastOnlineLanguagesLoadFailed = false
+            state.footerText = scenario == .atomic ? "正在准备离线语言列表..." : "正在准备在线语言列表..."
             publishState()
             loadSupportedLanguages()
             return
@@ -136,7 +154,7 @@ final class DemoHomeViewModel {
         }
         requestID += 1
         let currentRequestID = requestID
-        if let cachedOptions = Self.languageCache.options(for: source) {
+        if let cachedOptions = languageCache.options(for: source) {
             if source == .online {
                 lastOnlineLanguagesLoadFailed = false
                 shouldRetryOnlineLanguagesOnBecomeActive = false
@@ -157,7 +175,7 @@ final class DemoHomeViewModel {
                     self.shouldRetryOnlineLanguagesOnBecomeActive = false
                 }
                 let options = Self.makeLanguageOptions(from: response)
-                Self.languageCache.store(options, for: source)
+                self.languageCache.store(options, for: source)
                 self.applyLoadedLanguages(options, source: source)
             case .failure(let error):
                 if source == .online {
@@ -175,12 +193,7 @@ final class DemoHomeViewModel {
             }
         }
 
-        switch source {
-        case .online:
-            _ = TmkTranslationSDK.shared.getOnlineSupportedLanguages(handleResult)
-        case .offline:
-            _ = TmkTranslationSDK.shared.getOfflineSupportedLanguages(handleResult)
-        }
+        languageLoader(source, handleResult)
     }
 
     private func applyLoadedLanguages(_ options: [DemoLanguageOption], source: DemoLanguageSource) {
@@ -224,7 +237,7 @@ final class DemoHomeViewModel {
 
     private func publishState() {
         state.isStartEnabled = state.isLoadingLanguages == false
-            && state.selectedMode.isSelectable
+            && state.selectedMode.isAvailable(for: state.selectedScenario)
             && state.sourceLanguage != nil
             && state.targetLanguage != nil
             && state.sourceLanguage != state.targetLanguage
@@ -236,7 +249,7 @@ final class DemoHomeViewModel {
 
     /// 拉取离线语言列表，用于判断某语言对的 base code 是否同时支持离线。
     private func loadOfflineLanguageSupport() {
-        TmkTranslationSDK.shared.getOfflineSupportedLanguages { [weak self] result in
+        languageLoader(.offline) { [weak self] result in
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 if case .success(let response) = result {

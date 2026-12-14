@@ -31,17 +31,20 @@ object SampleSdkConfig {
         diagnosisRootDirectory: File? = null,
         diagnosisMaxTotalSizeMB: Long = 500L,
         diagnosisMaxSessionCount: Int? = null,
+        appId: String = BuildConfig.TMK_SAMPLE_APP_ID,
+        appSecret: String = BuildConfig.TMK_SAMPLE_APP_SECRET,
     ): TmkTransGlobalConfig {
-        check(BuildConfig.TMK_SAMPLE_APP_ID.isNotBlank()) {
+        check(appId.isNotBlank()) {
             "Missing $ENV_APP_ID. Export it in your shell or configure it in $USER_GRADLE_PROPERTIES_PATH."
         }
-        check(BuildConfig.TMK_SAMPLE_APP_SECRET.isNotBlank()) {
+        check(appSecret.isNotBlank()) {
             "Missing $ENV_APP_SECRET. Export it in your shell or configure it in $USER_GRADLE_PROPERTIES_PATH."
         }
 
         val builder = TmkTransGlobalConfig.Builder()
-            .setAuth(BuildConfig.TMK_SAMPLE_APP_ID, BuildConfig.TMK_SAMPLE_APP_SECRET)
+            .setAuth(appId, appSecret)
             .setOnlineAuthContext(tenantId = "timekettle")
+            .setDeviceModel(TmkTransGlobalConfig.TEST_DEVICE_MODEL)
             .setNetworkEnvironment(networkEnvironment)
             .setDiagnosisConfig(
                 TmkDiagnosisConfig(

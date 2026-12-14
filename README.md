@@ -1,5 +1,17 @@
 # Tmk Translation SDK 开发指南
 
+## SDK 1.4.1 示例
+
+| 示例 | SDK 依赖 | 初始化配置 |
+| --- | --- | --- |
+| [Android](Android/README.md) | Maven Central 的 `co.timekettle.translation:tmk-translation-sdk:1.4.1` | [SampleSdkConfig.kt](Android/app/src/main/java/co/timekettle/translation/sample/SampleSdkConfig.kt) |
+| [iOS](iOS) | CocoaPods 的 `TmkTranslationSDK` 1.4.1 | [DemoSDKConfigurationFactory.swift](iOS/SDKDemo/Demo/Home/Service/DemoSDKConfigurationFactory.swift) |
+| [Flutter](Flutter/apps/tmk_translation_demo/README.md) | pub.dev 的 `tmk_translation_flutter` 1.4.1 | [tmk_translation_api_adapter.dart](Flutter/apps/tmk_translation_demo/lib/src/tmk_translation_api_adapter.dart) |
+
+三端示例都在初始化时将房间和通道请求的设备型号标识 `deviceModel` 设为 `saas-test`。接入自己的应用时，可省略这项配置，沿用默认值 `saas`。切换网络环境不会改变默认值。
+
+Android 和 iOS 原生示例还提供独立的离线语音识别（ASR）、文本翻译（MT）和语音合成（TTS）。Flutter 示例使用公开的 Session API。
+
 ## 一、产品简介
 
 Tmk Translation SDK 是时空壶统一的实时语音翻译能力封装，为开发者提供了一套全链路的语音翻译解决方案。该 SDK 整合了 **语音识别（ASR）** 、 **智能翻译（MT/LLM）** 和 **文本转语音（TTS）** 三大核心能力，支持在 Android 和 iOS 平台上快速集成，实现高质量的实时语音翻译功能。
@@ -155,68 +167,40 @@ Tmk Translation SDK 是时空壶统一的实时语音翻译能力封装，为开
 
 ## 二、快速体验
 
-本章节将引导您在 10 分钟内完成 Tmk Translation SDK 的Demo体验。
+下载 [Demo App](https://www.pgyer.com/tmktranslationsample)（安装密码 `tmktrans`），或按以下步骤运行示例源码。请向时空壶技术团队申请 App ID 和 App Secret，并避免将凭据提交到版本库。
 
-### 1、获取演示Demo
+### Android
 
-- Demo App：[https://www.pgyer.com/tmktranslationsample](https://www.pgyer.com/tmktranslationsample) 安装密码：tmktrans
+1. 在 `~/.gradle/gradle.properties` 中设置 `TMK_SAMPLE_APP_ID` 和 `TMK_SAMPLE_APP_SECRET`，也可以使用同名环境变量。
+2. 用 Android Studio 打开 [Android](Android) 目录。工程从 Maven Central 下载正式版 SDK，通过公开的 Jiagouyun Maven 仓库解析相关依赖，无需 GitHub 访问令牌。
+3. 选择 API 28 或更高版本的设备，运行 `app`。
 
-- **Demo 源码链接** ：[https://github\.com/timekettle/tmk\-translation\-sdk\-samples](https://github.com/timekettle/tmk-translation-sdk-samples)
+### iOS
 
-- **SDK 链接** ：
+1. 将 [LocalSecrets.example.xcconfig](iOS/SDKDemo/Config/LocalSecrets.example.xcconfig) 复制为同目录的 `LocalSecrets.xcconfig`，填入 `TMK_SAMPLE_APP_ID` 和 `TMK_SAMPLE_APP_SECRET`。
+2. 进入 `iOS` 目录并运行 `pod install --repo-update`。[Podfile](iOS/Podfile) 已声明 [Timekettle 公开 Spec 源](https://github.com/timekettle/TmkTranslationSDK-iOS) 和 CocoaPods CDN。
+3. 在 Xcode 中打开 `SDKDemo.xcworkspace`，选择 `SDKDemo`，在 iOS 15.0 或更高版本的设备上运行。
 
-    - iOS SDK 链接：
+### Flutter
 
-        - Pod Specs [https://github.com/timekettle/TmkTranslationSDK-iOS.git](https://github.com/timekettle/TmkTranslationSDK-iOS.git) 
+进入 [Flutter 示例目录](Flutter/apps/tmk_translation_demo)，运行 `flutter pub get`。按[运行说明](Flutter/apps/tmk_translation_demo/README.md)配置凭据和目标设备，再运行 `flutter run`。Flutter 示例要求 Android API 28 或 iOS 17.0 及以上版本。
 
-        - XCFramwork [https://github.com/timekettle/TmkTranslationSDK-xcframework.git](https://github.com/timekettle/TmkTranslationSDK-xcframework.git)
+### 体验离线原子能力
 
-    - Android  SDK 链接：[https://github.com/timekettle/tmk-translation-sdk-dist](https://github.com/timekettle/tmk-translation-sdk-dist)
-
-更新：SDK 已经发布到Cocoapods和Maven Central，可直接安装使用
-
-- **集成 SDK** ：
-
-    - **Android** ：通过 Gradle 依赖引入 SDK。
-
-    - **iOS** ：通过 CocoaPods 集成，使用命令：pod install \-\-repo\-update 安装，CocoaPods建议升级到1\.16\.2。
-
-### 2、配置演示Demo
-
-1. **获取凭证** ：请联系时空壶技术团队申请 AppID 和 AppSecret。
-
-2. **配置**
-
-- Android（填写GitHub用户名和PAT）
-
-![截屏2026\-04\-21 09\.09\.43\.png](Assets/android_gradle.png)
-
-- iOS
-
-![截屏2026\-04\-21 09\.10\.29\.png](Assets/ios_xcconfig.png)
-
-配置好后即可运行Demo进行体验SDK相关翻译场景
+在 Android 或 iOS 原生示例首页选择「原子能力」，选择语言和要使用的能力，点击「一键就绪」。首次使用时请联网完成鉴权和模型准备。状态就绪后，可分别录音识别、输入文本翻译或合成语音。翻译输入上限随源语种变化，请按页面提示调整文本。
 
 ## 三、架构和业务说明
 
-请查看[Tmk Translation SDK架构及业务流程说明](https://timekettle.feishu.cn/wiki/HyVfwBjI3i9cUDkqnNpcSOLnnkg)架构及业务说明，以便你更好的理解SDK是如何工作的
+请参阅[架构及业务流程](https://docs.timekettle.co/docs/concepts/architecture)。
 
 ## 四、接入文档
 
-如果你想快速在您的App中接入Tmk Translation SDK，请根据平台查看对应接入文档
+- [快速开始](https://docs.timekettle.co/docs/getting-started/quickstart)
+- [Android 初始化与鉴权](https://docs.timekettle.co/docs/api/android/init-auth)
+- [iOS 初始化与鉴权](https://docs.timekettle.co/docs/api/ios/init-auth)
+- [Flutter 示例与公开 API](Flutter/README.md)
+- [对话业务数据处理逻辑](https://docs.timekettle.co/docs/concepts/conversation-data-flow)
 
-### 1、Android接入文档
+## 五、技术支持
 
-[android\_api](https://timekettle.feishu.cn/wiki/EGHnwKR8yi6QwQkNZjpcKjLdnef)
-
-### 2、iOS接入文档
-
-[ios\_api](https://timekettle.feishu.cn/wiki/Ce6Lwt8cQir3rwkGPgdcn0lxnde)
-
-### 3、数据处理说明
-
-[TmkTranslationSDK 对话业务数据处理逻辑](https://timekettle.feishu.cn/wiki/V4yywhwOWiGn3pkaPlQc5eDpnff)
-
-## 五、技术团队
-
-如有问题请联系时空壶技术团队: [mobile@timekettle.co](mobile@timekettle.co)
+如有问题，请联系[时空壶技术团队](mailto:mobile@timekettle.co)。

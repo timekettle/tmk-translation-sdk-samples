@@ -1,5 +1,7 @@
 # tmk_translation_flutter
 
+> 以下内容仅记录历史插件实现。使用 1.4.1 时，通过 `TmkTranslationSdk` 和 `createSession()` 创建会话，请参阅[当前 Flutter 示例](../../apps/tmk_translation_demo/README.md)。
+
 Flutter 插件实现包，用于把 `tmk_translation_platform_interface` 中定义的 Dart API 连接到 iOS/Android 原生 TMK Translation SDK。
 
 ## 职责

@@ -5,6 +5,23 @@ import TmkTranslationSDK
 
 @MainActor
 final class SDKDemoTests: XCTestCase {
+    func testDemoMarksRequestsWithTheSDKTestDeviceModel() async {
+        let config = DemoSDKConfigurationFactory.makeGlobalConfig(from: .default)
+        XCTAssertEqual(config.deviceModel, TmkTranslationGlobalConfig.testDeviceModel)
+    }
+
+    func testAtomicScenarioUsesOfflineLanguagesAndRejectsOnlineMode() async {
+        var sources: [DemoLanguageSource] = []
+        let viewModel = DemoHomeViewModel(languageCache: DemoHomeLanguageCache()) { source, _ in
+            sources.append(source)
+        }
+        viewModel.selectScenario(.atomic)
+        viewModel.selectMode(.online)
+        XCTAssertEqual(viewModel.state.selectedScenario, .atomic)
+        XCTAssertEqual(viewModel.state.selectedMode, .offline)
+        XCTAssertEqual(sources, [.offline])
+    }
+
     func testListeningNormalizationKeepsDisplayFlagIndependentOfAggregationFinal() async {
         for stage in [DemoConversationStage.asr, .mt] {
             for (aggregationFinal, displayFinal) in [(true, false), (false, true)] {

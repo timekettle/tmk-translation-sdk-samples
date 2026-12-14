@@ -46,6 +46,20 @@ void main() {
     },
   );
 
+  test('labels Demo requests consistently across network environments', () {
+    for (final environment in sampleNetworkEnvironmentOptions) {
+      final config = sampleGlobalConfig(
+        TmkSettingsDraft.defaults().copyWith(networkEnvironment: environment),
+      );
+
+      expect(
+        config.deviceModel,
+        api.TmkTranslationGlobalConfig.testDeviceModel,
+      );
+      expect(config.networkEnvironment.value, environment);
+    }
+  });
+
   test('maps unsupported legacy environment to public unknown enum', () {
     final config = sampleGlobalConfig(
       const TmkSettingsDraft(

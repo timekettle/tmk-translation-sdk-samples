@@ -9,6 +9,7 @@ import TmkTranslationSDK
 enum DemoHomeScenario: String {
     case listen
     case oneToOne
+    case atomic
 
     var title: String {
         switch self {
@@ -16,6 +17,8 @@ enum DemoHomeScenario: String {
             return "收听模式"
         case .oneToOne:
             return "一对一对话"
+        case .atomic:
+            return "原子能力"
         }
     }
 
@@ -25,6 +28,8 @@ enum DemoHomeScenario: String {
             return "收听外语内容，实时翻译"
         case .oneToOne:
             return "双人面对面，双声道分离"
+        case .atomic:
+            return "ASR / MT / TTS · 独立调用"
         }
     }
 
@@ -34,6 +39,8 @@ enum DemoHomeScenario: String {
             return "👂"
         case .oneToOne:
             return "💬"
+        case .atomic:
+            return "🧩"
         }
     }
 }
@@ -122,6 +129,7 @@ enum DemoHomeMode: String, CaseIterable {
     /// Concurrent 只属于一对一场景，收听模式下保持不可点击。
     func isAvailable(for scenario: DemoHomeScenario) -> Bool {
         guard isSelectable else { return false }
+        if scenario == .atomic { return self == .offline }
         if self == .concurrentOneToOne {
             return scenario == .oneToOne
         }
@@ -150,6 +158,9 @@ struct DemoLanguageOption: Equatable {
 
 /// 首页语言列表的进程内缓存。在线和离线列表在首次有效加载后分别复用。
 final class DemoHomeLanguageCache {
+    // No actor-bound cleanup: avoid the isolated-deinit back-deployment path.
+    nonisolated deinit {}
+
     private let lock = NSLock()
     private var onlineOptions: [DemoLanguageOption]?
     private var offlineOptions: [DemoLanguageOption]?
