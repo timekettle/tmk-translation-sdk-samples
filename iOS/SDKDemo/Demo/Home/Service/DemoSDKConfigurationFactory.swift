@@ -22,6 +22,7 @@ enum DemoSDKConfigurationFactory {
             .setOnlineAuthContext(tenantId: defaultTenantId)
             .setDiagnosisConsoleEnabled(config.consoleLogEnabled)
             .setNetworkEnvironment(config.networkEnvironment)
+            .setDeviceModel(TmkTranslationGlobalConfig.testDeviceModel)
             .setDiagnosisConfig(
                 TmkDiagnosisConfig(
                     enabled: config.diagnosisEnabled,

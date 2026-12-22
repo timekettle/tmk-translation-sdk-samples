@@ -1,3 +1,4 @@
+source 'https://github.com/timekettle/TmkTranslationSDK-iOS.git'
 source 'https://cdn.cocoapods.org/'
 
 platform :ios, '17.0'

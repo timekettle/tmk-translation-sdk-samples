@@ -22,6 +22,10 @@ class OneToOneTtsQueuePlayer(
     private val audioFormat: Int = AudioFormat.ENCODING_PCM_16BIT,
     private val maxQueueMs: Int = 1_000,
     private val targetQueueMs: Int = 300,
+    private val dropOldFrames: Boolean = true,
+    private val spoolDirectory: java.io.File? = null,
+    private val trackFactory: ((Int, Int, Int) -> AudioTrack)? = null,
+    private val onPlaybackError: ((Long, Exception) -> Unit)? = null,
 ) {
     private data class TtsFrame(val data: ByteArray, val sampleRate: Int, val channelCount: Int)
 
@@ -30,6 +34,9 @@ class OneToOneTtsQueuePlayer(
         var track: AudioTrack? = null
         var sampleRate: Int = 0
         var channelCount: Int = 0
+        var submittedBytes: Long = 0
+        var playedFrames: Long = 0
+        var lastHead: Long = 0
     }
 
     private data class PlaybackWorker(
@@ -39,7 +46,9 @@ class OneToOneTtsQueuePlayer(
 
     private val queueLock = Object()
     private val queue = java.util.ArrayDeque<TtsFrame>()
-    private var queuedBytes: Int = 0
+    private var queuedBytes: Long = 0
+    private var spool: DemoPcmSpool? = null
+    private var inputFinished = false
     private var queuedChannelCount: Int = 0
     private var queuedSampleRate: Int = 0
     /** 每次 stop 或创建 worker 都递增，旧线程只能消费自己的代次。 */
@@ -57,17 +66,33 @@ class OneToOneTtsQueuePlayer(
             if ((queuedChannelCount != 0 && queuedChannelCount != safeChannelCount) ||
                 (queuedSampleRate != 0 && queuedSampleRate != safeSampleRate)
             ) {
+                if (!dropOldFrames) throw java.io.IOException("PCM format changed before playback input was replaced")
                 clearQueueLocked()
             }
             queuedChannelCount = safeChannelCount
             queuedSampleRate = safeSampleRate
             ensurePlayerThreadLocked()
-            queue.addLast(TtsFrame(data.copyOf(), safeSampleRate, safeChannelCount))
+            inputFinished = false
+            if (dropOldFrames) queue.addLast(TtsFrame(data.copyOf(), safeSampleRate, safeChannelCount))
+            else {
+                val storage = spool ?: DemoPcmSpool(requireNotNull(spoolDirectory) {
+                    "Complete PCM playback requires an app-private spool directory"
+                }).also { spool = it }
+                storage.append(data)
+            }
             queuedBytes += data.size
             trimQueueLocked(safeSampleRate, safeChannelCount)
             queueLock.notifyAll()
         }
     }
+
+    /** EOF is admission closure, not playback completion. The worker waits for AudioTrack's head. */
+    fun finishInput() = synchronized(queueLock) {
+        inputFinished = true
+        queueLock.notifyAll()
+    }
+
+    private fun queueEmptyLocked() = queuedBytes == 0L
 
     /** 清空待播队列(切换播放音源时调用,丢弃残留的反声道数据)。不停止播放线程。 */
     fun clearQueue() {
@@ -120,27 +145,44 @@ class OneToOneTtsQueuePlayer(
             }
             while (isWorkerActive(generation)) {
                 val frame = synchronized(queueLock) {
-                    while (queue.isEmpty() && isWorkerActiveLocked(generation)) {
+                    while (queueEmptyLocked() && !inputFinished && isWorkerActiveLocked(generation)) {
                         try {
                             queueLock.wait()
                         } catch (_: InterruptedException) {
                         }
                     }
-                    if (!isWorkerActiveLocked(generation)) {
+                    if (!isWorkerActiveLocked(generation) || queueEmptyLocked()) {
                         null
                     } else {
-                        val next = queue.removeFirst()
+                        val next = if (dropOldFrames) queue.removeFirst()
+                        else TtsFrame(requireNotNull(spool).take(8192), queuedSampleRate, queuedChannelCount)
                         queuedBytes -= next.data.size
-                        if (queue.isEmpty()) {
+                        if (queueEmptyLocked() && dropOldFrames) {
                             queuedChannelCount = 0
                             queuedSampleRate = 0
                         }
                         next
                     }
-                } ?: break
-
+                }
+                if (frame == null) {
+                    if (!isWorkerActive(generation)) break
+                    awaitPlaybackDrain(audioTrackOwner, generation)
+                    val finished = synchronized(queueLock) {
+                        if (isWorkerActiveLocked(generation) && inputFinished && queueEmptyLocked()) {
+                            playerWorker = null
+                            retiredWorkerThreads.addLast(Thread.currentThread())
+                            clearQueueLocked()
+                            true
+                        } else !isWorkerActiveLocked(generation)
+                    }
+                    if (finished) break
+                    continue
+                }
                 writeFrame(frame, generation, audioTrackOwner)
             }
+        } catch (error: Exception) {
+            Log.e(tag, "播放 TTS 临时存储或设备读取失败", error)
+            onPlaybackError?.invoke(generation, error)
         } finally {
             releaseAudioTrack(audioTrackOwner)
             synchronized(queueLock) {
@@ -149,6 +191,7 @@ class OneToOneTtsQueuePlayer(
                     playerWorker?.thread === Thread.currentThread()
                 ) {
                     playerWorker = null
+                    clearQueueLocked()
                 }
                 queueLock.notifyAll()
             }
@@ -162,6 +205,8 @@ class OneToOneTtsQueuePlayer(
         }
     }
 
+    internal fun ownsGeneration(generation: Long) = isWorkerActive(generation)
+
     private fun isWorkerActive(generation: Long): Boolean = synchronized(queueLock) {
         isWorkerActiveLocked(generation)
     }
@@ -172,7 +217,7 @@ class OneToOneTtsQueuePlayer(
     private fun writeFrame(frame: TtsFrame, generation: Long, audioTrackOwner: AudioTrackOwner) {
         try {
             if (!isWorkerActive(generation)) return
-            val track = ensureAudioTrack(audioTrackOwner, frame.sampleRate, frame.channelCount) ?: return
+            val track = ensureAudioTrack(audioTrackOwner, frame.sampleRate, frame.channelCount, generation) ?: return
             var offset = 0
             while (offset < frame.data.size && isWorkerActive(generation)) {
                 val written = track.write(
@@ -183,6 +228,7 @@ class OneToOneTtsQueuePlayer(
                 )
                 if (written > 0) {
                     offset += written
+                    audioTrackOwner.submittedBytes += written
                 } else if (written == 0) {
                     // 非阻塞写入的背压点可被 stop 的 interrupt 唤醒；避免整句 PCM 阻塞取消。
                     try {
@@ -191,12 +237,11 @@ class OneToOneTtsQueuePlayer(
                         break
                     }
                 } else if (written < 0) {
-                    Log.e(tag, "播放 TTS 写入失败: $written")
-                    break
+                    throw java.io.IOException("AudioTrack write failed: $written")
                 }
             }
         } catch (e: Exception) {
-            Log.e(tag, "播放 TTS 异常", e)
+            throw e
         }
     }
 
@@ -204,6 +249,7 @@ class OneToOneTtsQueuePlayer(
         owner: AudioTrackOwner,
         sampleRate: Int,
         channelCount: Int,
+        generation: Long,
     ): AudioTrack? {
         val existing = owner.track
         if (existing != null &&
@@ -214,11 +260,15 @@ class OneToOneTtsQueuePlayer(
             return existing
         }
 
+        // Complete-utterance mode preserves the old tail; conversation mode retains its
+        // existing low-latency format replacement behavior.
+        if (!dropOldFrames) awaitPlaybackDrain(owner, generation)
+        if (!isWorkerActive(generation)) return null
         releaseAudioTrack(owner)
         val outCh = if (channelCount == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
         val minBufferSize = AudioTrack.getMinBufferSize(sampleRate, outCh, audioFormat).coerceAtLeast(0)
         val bufferSize = maxOf(minBufferSize, bytesForMs(sampleRate, channelCount, 200))
-        owner.track = AudioTrack.Builder()
+        owner.track = trackFactory?.invoke(sampleRate, channelCount, bufferSize) ?: AudioTrack.Builder()
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setSampleRate(sampleRate)
@@ -236,6 +286,9 @@ class OneToOneTtsQueuePlayer(
     }
 
     private fun trimQueueLocked(sampleRate: Int, channelCount: Int) {
+        // Atomic text synthesis must retain its complete utterance even when generation
+        // runs faster than playback. Conversation demos keep their low-latency default.
+        if (!dropOldFrames) return
         val maxBytes = bytesForMs(sampleRate, channelCount, maxQueueMs)
         if (queuedBytes <= maxBytes) return
         val targetBytes = bytesForMs(sampleRate, channelCount, targetQueueMs)
@@ -252,6 +305,11 @@ class OneToOneTtsQueuePlayer(
 
     private fun clearQueueLocked() {
         queue.clear()
+        val retiredSpool = spool
+        spool = null
+        try { retiredSpool?.close() }
+        catch (error: java.io.IOException) { Log.e(tag, "清理 TTS 临时存储失败", error) }
+        inputFinished = false
         queuedBytes = 0
         queuedChannelCount = 0
         queuedSampleRate = 0
@@ -265,6 +323,27 @@ class OneToOneTtsQueuePlayer(
         return if (bytesPerSecond > 0) bytes * 1_000L / bytesPerSecond else 0L
     }
 
+    private fun awaitPlaybackDrain(owner: AudioTrackOwner, generation: Long) {
+        val track = owner.track ?: return
+        val submittedFrames = owner.submittedBytes / (owner.channelCount * PCM_16BIT_BYTES)
+        // A final clip shorter than the streaming start threshold never starts by itself.
+        // Lower the threshold to the accepted clip length; still await its real playback head.
+        if (!dropOldFrames && submittedFrames > 0 && track.bufferSizeInFrames > 0) {
+            val threshold = minOf(submittedFrames, track.bufferSizeInFrames.toLong()).toInt()
+            val actual = if (android.os.Build.VERSION.SDK_INT >= 31) track.setStartThresholdInFrames(threshold)
+                else if (threshold < track.bufferSizeInFrames) track.setBufferSizeInFrames(threshold)
+                else track.bufferSizeInFrames
+            if (actual <= 0) throw java.io.IOException("AudioTrack could not start final PCM clip")
+        }
+        while (isWorkerActive(generation)) {
+            val head = track.playbackHeadPosition.toLong() and 0xffffffffL
+            owner.playedFrames += (head - owner.lastHead) and 0xffffffffL
+            owner.lastHead = head
+            if (owner.playedFrames >= owner.submittedBytes / (owner.channelCount * PCM_16BIT_BYTES)) return
+            try { Thread.sleep(5) } catch (_: InterruptedException) { return }
+        }
+    }
+
     private fun releaseAudioTrack(owner: AudioTrackOwner) {
         try {
             owner.track?.pause()
@@ -276,6 +355,9 @@ class OneToOneTtsQueuePlayer(
         owner.track = null
         owner.sampleRate = 0
         owner.channelCount = 0
+        owner.submittedBytes = 0
+        owner.playedFrames = 0
+        owner.lastHead = 0
     }
 
     private companion object {

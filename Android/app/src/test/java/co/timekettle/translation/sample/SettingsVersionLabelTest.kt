@@ -7,8 +7,8 @@ class SettingsVersionLabelTest {
     @Test
     fun sdkVersionLabel_usesSdkReportedVersion() {
         assertEquals(
-            "TmkTranslationSDK v1.2.0-runtime",
-            settingsSdkVersionLabel("1.2.0-runtime")
+            "TmkTranslationSDK v1.4.1-runtime",
+            settingsSdkVersionLabel("1.4.1-runtime")
         )
     }
 }

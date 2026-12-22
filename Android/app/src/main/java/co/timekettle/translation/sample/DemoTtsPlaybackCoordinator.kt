@@ -27,17 +27,28 @@ class DemoTtsPlaybackCoordinator(
     private val runtime: DemoTtsRuntime = DemoTtsRuntime.ONLINE,
     sampleRate: Int = OneToOneDemoDefaults.sampleRate,
     private val onPlaybackChannelsChanged: ((Int) -> Unit)? = null,
+    dropOldFrames: Boolean = true,
+    spoolDirectory: java.io.File? = null,
+    private val onPlaybackError: ((Exception) -> Unit)? = null,
 ) {
-    private val queuePlayer = OneToOneTtsQueuePlayer(tag = tag, sampleRate = sampleRate)
+    private val queuePlayer = OneToOneTtsQueuePlayer(
+        tag = tag,
+        sampleRate = sampleRate,
+        dropOldFrames = dropOldFrames,
+        spoolDirectory = spoolDirectory,
+        onPlaybackError = ::reportPlaybackError,
+    )
     private val defaultSampleRate = sampleRate
 
     /** 将 active 检查、选路和入队串行化，防止后台 TTS 回调在 stop 后重新启动播放器。 */
     private val stateLock = Any()
     private var active = false
+    private var generation = 0L
     private var playbackMode = OneToOnePlaybackMode.LEFT
 
     /** 是否处于翻译中，由 VM 在 start/stop 时同步；非活跃期丢弃迟到的音频帧。 */
     fun setActive(active: Boolean) = synchronized(stateLock) {
+        generation++
         this.active = active
         if (!active) queuePlayer.clearQueue()
     }
@@ -54,9 +65,26 @@ class DemoTtsPlaybackCoordinator(
 
     /** 释放底层播放器资源，并使所有已到达但尚未入队的后台 PCM 失效。 */
     fun release() = synchronized(stateLock) {
+        generation++
         active = false
         queuePlayer.stop()
     }
+
+    private fun reportPlaybackError(worker: Long, error: Exception) {
+        val token = synchronized(stateLock) {
+            if (!active || !queuePlayer.ownsGeneration(worker)) return
+            active = false
+            queuePlayer.stop()
+            generation
+        }
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            synchronized(stateLock) {
+                if (generation == token) onPlaybackError?.invoke(error)
+            }
+        }
+    }
+
+    fun finishInput() = synchronized(stateLock) { if (active) queuePlayer.finishInput() }
 
     /** 接管 onAudioDataReceive 的一帧数据，内部完成守卫、选路和原子入队。 */
     fun handleAudioData(r: Result<String>?, data: ByteArray, channelCount: Int) {

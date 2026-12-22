@@ -13,7 +13,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import co.timekettle.translation.Cancelable
-import co.timekettle.offlinesdk.vad.VadDetector
 import co.timekettle.translation.config.TmkTransChannelConfig
 import co.timekettle.translation.config.TmkTranslationRoomConfig
 import co.timekettle.translation.core.AbstractChannelEngine
@@ -75,18 +74,10 @@ class OfflineListenViewModel @Inject constructor(
         runtime = DemoTtsRuntime.OFFLINE,
         sampleRate = SAMPLE_RATE,
     )
-    private var vadDetector: VadDetector? = null
     @Volatile private var isRecording = false
     @Volatile private var released = false
     @Volatile private var userCancelledDownload = false
 
-    // speechMarker 计时
-    private var currentSpeechMarker: String? = null
-    @Volatile private var pendingMetadata: ByteArray? = null
-    private var vadStartMs: Long = 0
-    private var firstAsrMs: Long = 0
-    private var firstMtMs: Long = 0
-    private var firstTtsMs: Long = 0
 
     private val _isModelReady = MutableStateFlow(false)
     val isModelReady: StateFlow<Boolean> = _isModelReady.asStateFlow()
@@ -358,19 +349,7 @@ class OfflineListenViewModel @Inject constructor(
         }
     }
 
-    private fun buildSpeechMetadata(channel: Int): Pair<ByteArray, String> {
-        val now = java.util.Calendar.getInstance()
-        val hour = now.get(java.util.Calendar.HOUR_OF_DAY)
-        val minute = now.get(java.util.Calendar.MINUTE)
-        val second = now.get(java.util.Calendar.SECOND)
-        val metadata = byteArrayOf(channel.toByte(), hour.toByte(), minute.toByte(), second.toByte())
-        val speechMarker = String.format(java.util.Locale.US, "%d%02d%02d%02d", channel, hour, minute, second)
-        return metadata to speechMarker
-    }
 
-    private fun resetSpeech() {
-        currentSpeechMarker = null; pendingMetadata = null; vadStartMs = 0; firstAsrMs = 0; firstMtMs = 0; firstTtsMs = 0
-    }
 
     fun downloadModels(
         scenarioForPackages: OfflineScenarioOption = _scenarioOption.value,
@@ -1014,13 +993,7 @@ class OfflineListenViewModel @Inject constructor(
             val dst = r?.dstCode?.takeIf { it.isNotEmpty() } ?: _targetLang.value
             DemoConversationEventAdapter.makeOfflineRecognizedEvent(r, isFinal, src, dst)?.let { bubbleAssembler.consume(it) }
             publishBubbles()
-            val tid = currentSpeechMarker
-            if (isFinal && tid != null && firstAsrMs == 0L) {
-                firstAsrMs = System.currentTimeMillis()
-                addLog("ASR [final]: $text | speechMarker=$tid ASR=${firstAsrMs - vadStartMs}ms")
-            } else {
-                addLog("ASR [final=$isFinal]: $text")
-            }
+            addLog("ASR [final=$isFinal]: $text")
         }
 
         override fun onTranslate(fromEngine: AbstractChannelEngine?, r: co.timekettle.translation.model.Result<String>?, isFinal: Boolean) {
@@ -1030,24 +1003,10 @@ class OfflineListenViewModel @Inject constructor(
             val dst = r?.dstCode?.takeIf { it.isNotEmpty() } ?: _targetLang.value
             DemoConversationEventAdapter.makeOfflineTranslatedEvent(r, isFinal, src, dst)?.let { bubbleAssembler.consume(it) }
             publishBubbles()
-            val tid = currentSpeechMarker
-            if (isFinal && tid != null && firstMtMs == 0L) {
-                firstMtMs = System.currentTimeMillis()
-                addLog("MT [final]: $text | speechMarker=$tid MT=${firstMtMs - vadStartMs}ms")
-            } else {
-                addLog("MT [final=$isFinal]: $text")
-            }
+            addLog("MT [final=$isFinal]: $text")
         }
 
         override fun onAudioDataReceive(fromEngine: AbstractChannelEngine?, r: co.timekettle.translation.model.Result<String>?, data: ByteArray, channelCount: Int) {
-            val tid = currentSpeechMarker
-            if (tid != null && firstTtsMs == 0L && data.isNotEmpty()) {
-                firstTtsMs = System.currentTimeMillis()
-                val total = firstTtsMs - vadStartMs
-                val asr = if (firstAsrMs > 0) firstAsrMs - vadStartMs else -1
-                val mt = if (firstMtMs > 0) firstMtMs - vadStartMs else -1
-                addLog("TTS 首包 | speechMarker=$tid 总=${total}ms ASR=${asr}ms MT=${mt}ms")
-            }
             ttsCoordinator.handleAudioData(r, data, channelCount)
         }
 
@@ -1099,23 +1058,6 @@ class OfflineListenViewModel @Inject constructor(
         audioRecord?.startRecording()
         addLog("录音已开始")
 
-        vadDetector = VadDetector(sampleRate = SAMPLE_RATE).apply {
-            setCallback(object : VadDetector.Callback {
-                override fun onVadStart() {
-                    resetSpeech()
-                    val (metadata, speechMarker) = buildSpeechMetadata(channel = 1)
-                    pendingMetadata = metadata
-                    currentSpeechMarker = speechMarker
-                    vadStartMs = System.currentTimeMillis() - (vadDetector?.getVadBeginDurationMs() ?: 0)
-                    addLog("VAD → 开始说话 speechMarker=$currentSpeechMarker")
-                }
-                override fun onVadEnd() {
-                    val tid = currentSpeechMarker ?: return
-                    addLog("VAD → 停止说话 speechMarker=$tid 持续${System.currentTimeMillis() - vadStartMs}ms")
-                }
-            })
-            init()
-        }
 
         Thread {
             val buffer = ByteArray(bufferSize)
@@ -1123,10 +1065,8 @@ class OfflineListenViewModel @Inject constructor(
                 val read = audioRecord?.read(buffer, 0, buffer.size) ?: -1
                 if (read > 0) {
                     val data = buffer.copyOf(read)
-                    vadDetector?.pushAudioBytes(data)
-                    val metadata = pendingMetadata
-                    pendingMetadata = null
-                    channel?.pushStreamAudioData(data, 1, metadata)
+
+                    channel?.pushStreamAudioData(data, 1, null)
                 }
             }
         }.start()
@@ -1135,7 +1075,6 @@ class OfflineListenViewModel @Inject constructor(
 
     private fun stopRecording() {
         isRecording = false
-        vadDetector?.release(); vadDetector = null
         try {
             audioRecord?.stop()
             audioRecord?.release()

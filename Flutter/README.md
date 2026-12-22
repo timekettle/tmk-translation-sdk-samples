@@ -9,8 +9,8 @@ import 'package:tmk_translation_flutter/tmk_translation_flutter.dart';
 
 ## 目录职责
 
-- `apps/tmk_translation_demo`：Sample UI、页面状态、录音/权限、固定 PCM、系统播放和演示业务。
-- `packages/`：仅保留仓库已有的 Flutter 示例基础设施；Sample 不依赖 SDK 的 platform interface、Pigeon 或任何内部路径。
+- [`apps/tmk_translation_demo`](apps/tmk_translation_demo/README.md) 包含可运行的示例、页面状态、录音、权限、固定 PCM 和播放逻辑。
+- `packages/` 保留历史示例基础设施。当前示例不依赖此目录、SDK 的 platform interface、Pigeon 或任何内部路径。
 
 Sample 内的 `tmk_translation_adapter.dart` 只是页面模型到公开 Session API 的适配层，不能成为公共 API 的需求来源。公共 API 以 SDK 仓内的 API Reference、iOS/Android 共同稳定能力、Flutter 通用使用方式和三端语义对照记录为准。
 
@@ -22,12 +22,18 @@ Sample 只使用高层 SDK 能力：初始化、鉴权、语言、模型、诊�
 
 ## 依赖与验收
 
-目标依赖为 `tmk_translation_flutter: 1.3.1-rc.4`。Sample 的 `pubspec.lock`（含校验和）已锁定 pub.dev 发布的 RC4，iOS `Podfile.lock` 已锁定对应的原生 RC4。开发联调可在本机创建未跟踪的 `pubspec_overrides.yaml` 使用相对 path 依赖，但不得提交该文件或绝对路径；正式验收应使用发布制品。
+示例使用 pub.dev 发布的 `tmk_translation_flutter: 1.4.1`。`pubspec.lock` 锁定插件版本和校验值，
+Android 的 `TMK_SDK_VERSION` 和 iOS 的 `Podfile.lock` 均指向原生 SDK 1.4.1。
+示例显式使用 `TmkTranslationGlobalConfig.testDeviceModel` 标记请求，详见[接入说明](apps/tmk_translation_demo/README.md#示例请求标签)。
+
+本地联调可以通过未跟踪的 `pubspec_overrides.yaml` 使用相对路径依赖。
+正式验收应使用发布制品，禁止提交覆盖文件或绝对路径。
 
 执行公开边界门禁：
 
 ```bash
 cd apps/tmk_translation_demo
+flutter pub get
 ./tool/verify_public_api_boundary.sh
 ```
 

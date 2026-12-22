@@ -6,9 +6,10 @@
 import UIKit
 import SnapKit
 import Combine
+import TmkTranslationSDK
 
 final class ViewController: UIViewController {
-    private let viewModel = DemoHomeViewModel()
+    private let viewModel: DemoHomeViewModel
     private var cancellables = Set<AnyCancellable>()
     private var state = DemoHomeViewState()
 
@@ -19,12 +20,14 @@ final class ViewController: UIViewController {
     private let subtitleLabel = UILabel()
     private let scenarioStack = UIStackView()
     private let modeGrid = UIStackView()
+    private let modeHint = UILabel()
     private let modeTopRow = UIStackView()
     private let modeBottomRow = UIStackView()
     private let modeThirdRow = UIStackView()
     private let languageRow = UIStackView()
     private let listenCard = DemoOptionCardView()
     private let oneToOneCard = DemoOptionCardView()
+    private let atomicCard = DemoOptionCardView()
     private let onlineCard = DemoOptionCardView()
     private let offlineCard = DemoOptionCardView()
     private let concurrentCard = DemoOptionCardView()
@@ -36,10 +39,22 @@ final class ViewController: UIViewController {
     private let footerLabel = UILabel()
     private let startButton = UIButton(type: .system)
 
+    init(viewModel: DemoHomeViewModel = DemoHomeViewModel()) {
+        self.viewModel = viewModel
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) {
+        viewModel = DemoHomeViewModel()
+        super.init(coder: coder)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         configureNavigationBar()
         setupUI()
+        // Render the current selection immediately; publisher delivery is queued on main.
+        render(viewModel.state)
         bindViewModel()
         viewModel.onViewDidLoad()
     }
@@ -90,6 +105,15 @@ final class ViewController: UIViewController {
                                tintColor: DemoTheme.accent,
                                badgeTextColor: DemoTheme.accent,
                                badgeBackgroundColor: DemoTheme.accent.withAlphaComponent(0.14))
+        atomicCard.configure(icon: DemoHomeScenario.atomic.icon,
+                             title: DemoHomeScenario.atomic.title,
+                             subtitle: DemoHomeScenario.atomic.subtitle,
+                             showsCheck: true,
+                             tintColor: DemoTheme.accent,
+                             badgeTextColor: DemoTheme.accent,
+                             badgeBackgroundColor: DemoTheme.accent.withAlphaComponent(0.14))
+        atomicCard.accessibilityLabel = "原子能力"
+        atomicCard.accessibilityHint = "当前仅支持离线翻译"
         onlineCard.configure(icon: DemoHomeMode.online.icon,
                              title: DemoHomeMode.online.title,
                              subtitle: DemoHomeMode.online.subtitle,
@@ -131,7 +155,7 @@ final class ViewController: UIViewController {
                           badgeTextColor: DemoTheme.mix,
                           badgeBackgroundColor: DemoTheme.mix.withAlphaComponent(0.15))
 
-        [listenCard, oneToOneCard].forEach { card in
+        [listenCard, oneToOneCard, atomicCard].forEach { card in
             card.addTarget(self, action: #selector(onScenarioCardTap(_:)), for: .touchUpInside)
         }
         [onlineCard, offlineCard, concurrentCard, autoCard, mixCard].forEach { card in
@@ -165,7 +189,6 @@ final class ViewController: UIViewController {
         let heroView = UIView()
         let scenarioTitle = makeSectionTitle("① 使用场景")
         let modeTitle = makeSectionTitle("② 翻译模式")
-        let modeHint = UILabel()
         modeHint.text = "智能切换和双引擎竞速暂不支持，已保留入口样式"
         modeHint.textColor = DemoTheme.accent
         modeHint.font = .systemFont(ofSize: 11)
@@ -181,6 +204,7 @@ final class ViewController: UIViewController {
         scenarioStack.distribution = .fillEqually
         scenarioStack.addArrangedSubview(listenCard)
         scenarioStack.addArrangedSubview(oneToOneCard)
+        scenarioStack.addArrangedSubview(atomicCard)
 
         modeTopRow.axis = .horizontal
         modeTopRow.spacing = 12
@@ -320,6 +344,11 @@ final class ViewController: UIViewController {
         self.state = state
         listenCard.applySelectedState(state.selectedScenario == .listen)
         oneToOneCard.applySelectedState(state.selectedScenario == .oneToOne)
+        atomicCard.applySelectedState(state.selectedScenario == .atomic)
+        onlineCard.setEnabled(DemoHomeMode.online.isAvailable(for: state.selectedScenario))
+        offlineCard.setEnabled(DemoHomeMode.offline.isAvailable(for: state.selectedScenario))
+        modeHint.text = state.selectedScenario == .atomic ? "仅支持离线模式" : "智能切换和双引擎竞速暂不支持，已保留入口样式"
+        startButton.setTitle("开始\(state.selectedMode.title)", for: .normal)
         onlineCard.applySelectedState(state.selectedMode == .online)
         offlineCard.applySelectedState(state.selectedMode == .offline)
         concurrentCard.applySelectedState(state.selectedMode == .concurrentOneToOne)
@@ -395,8 +424,10 @@ final class ViewController: UIViewController {
     @objc private func onScenarioCardTap(_ sender: DemoOptionCardView) {
         if sender === listenCard {
             viewModel.selectScenario(.listen)
-        } else {
+        } else if sender === oneToOneCard {
             viewModel.selectScenario(.oneToOne)
+        } else if sender === atomicCard {
+            viewModel.selectScenario(.atomic)
         }
     }
 
@@ -440,6 +471,16 @@ final class ViewController: UIViewController {
         present(controller, animated: true)
     }
 
+    @objc private func onOpenAtomicDemo() {
+        let source = (state.sourceLanguage?.actualCode ?? "zh-CN").trimmingCharacters(in: .whitespacesAndNewlines)
+        var target = (state.targetLanguage?.actualCode ?? "en-US").trimmingCharacters(in: .whitespacesAndNewlines)
+        if source == target { target = source == "en-US" ? "zh-CN" : "en-US" }
+        let controller = AtomicDemoViewController(source: source, target: target)
+        let nav = UINavigationController(rootViewController: controller)
+        nav.modalPresentationStyle = .fullScreen
+        present(nav, animated: true)
+    }
+
     @objc private func onStartTranslation() {
         guard let sourceLanguage = state.sourceLanguage?.actualCode,
               let targetLanguage = state.targetLanguage?.actualCode else { return }
@@ -475,7 +516,9 @@ final class ViewController: UIViewController {
             let nav = UINavigationController(rootViewController: controller)
             nav.modalPresentationStyle = .fullScreen
             present(nav, animated: true)
-        case (_, .concurrentOneToOne), (_, .auto), (_, .mix):
+        case (.atomic, .offline):
+            onOpenAtomicDemo()
+        case (.atomic, .online), (_, .concurrentOneToOne), (_, .auto), (_, .mix):
             break
         }
     }

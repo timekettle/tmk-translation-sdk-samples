@@ -15,7 +15,6 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import co.timekettle.translation.Cancelable
-import co.timekettle.offlinesdk.vad.VadDetector
 import co.timekettle.translation.config.TmkCreateChannelOptions
 import co.timekettle.translation.config.TmkTransChannelConfig
 import co.timekettle.translation.config.TmkTransGlobalConfig
@@ -60,7 +59,6 @@ class OnlineListenViewModel @Inject constructor(
         private const val SAMPLE_RATE = 16000
         private const val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
         private const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
-        private const val SPEECH_START_TRACE_MIN_INTERVAL_MS = 6_000L
     }
 
     private data class StartupTiming(
@@ -85,7 +83,6 @@ class OnlineListenViewModel @Inject constructor(
         sampleRate = SAMPLE_RATE,
         onPlaybackChannelsChanged = { _playbackChannels.value = it },
     )
-    private var vadDetector: VadDetector? = null
     private val bubbleAssembler = DemoConversationBubbleAssembler(maxRows = DEFAULT_BUBBLE_RETENTION_LIMIT)
     private val _bubbleRetentionLimit = MutableStateFlow(DEFAULT_BUBBLE_RETENTION_LIMIT)
     val bubbleRetentionLimit: StateFlow<Int> = _bubbleRetentionLimit.asStateFlow()
@@ -112,14 +109,6 @@ class OnlineListenViewModel @Inject constructor(
     private val _wifiSpeed = MutableStateFlow(DemoWifiSpeedSnapshot())
     val wifiSpeed: StateFlow<DemoWifiSpeedSnapshot> = _wifiSpeed.asStateFlow()
 
-    private var currentSpeechMarker: String? = null
-    private var vadStartTimeMs: Long = 0
-    private var firstAsrTimeMs: Long = 0
-    private var firstMtTimeMs: Long = 0
-    private var firstTtsTimeMs: Long = 0
-    private val speechDebounceLock = Any()
-    private var lastSpeechStartSpeechAtMs: Long = 0
-    @Volatile private var pendingMetadata: ByteArray? = null
     @Volatile private var isRecording = false
     private val lifecycleGate = DemoConversationLifecycleGate()
     private val pageSessionId = AtomicInteger(0)
@@ -240,28 +229,8 @@ class OnlineListenViewModel @Inject constructor(
         publishBubbles()
     }
 
-    private fun buildMetadataBytes(): ByteArray {
-        val sdf = java.text.SimpleDateFormat("HHmmss", java.util.Locale.getDefault())
-        val time = sdf.format(java.util.Date())
-        return byteArrayOf("1".toByte(), time.substring(0, 2).toByte(), time.substring(2, 4).toByte(), time.substring(4, 6).toByte())
-    }
-    private fun metadataToSpeechMarker(m: ByteArray) = m[0].toString() + m.drop(1).joinToString("") { String.format("%02d", it) }
 
-    private fun resetSpeech() {
-        currentSpeechMarker = null; vadStartTimeMs = 0; firstAsrTimeMs = 0; firstMtTimeMs = 0; firstTtsTimeMs = 0; pendingMetadata = null
-    }
 
-    private fun shouldSendSpeechStartSpeech(nowMs: Long): Boolean {
-        synchronized(speechDebounceLock) {
-            if (lastSpeechStartSpeechAtMs != 0L &&
-                nowMs - lastSpeechStartSpeechAtMs <= SPEECH_START_TRACE_MIN_INTERVAL_MS
-            ) {
-                return false
-            }
-            lastSpeechStartSpeechAtMs = nowMs
-            return true
-        }
-    }
 
     fun setLanguagesIfNeeded(sourceLang: String, targetLang: String) {
         if (hasLockedLanguages) return
@@ -807,9 +776,7 @@ class OnlineListenViewModel @Inject constructor(
             DemoConversationEventAdapter.makeRecognizedEvent(r, isFinal, src, dst)?.let { bubbleAssembler.consume(it) }
             publishBubbles()
             if (isFinal) {
-                val now = System.currentTimeMillis(); val tid = currentSpeechMarker
-                if (tid != null && firstAsrTimeMs == 0L) { firstAsrTimeMs = now; log("ASR [final]: $text | speechMarker=$tid ASR=${now - vadStartTimeMs}ms") }
-                else log("ASR [final]: $text")
+                log("ASR [final]: $text")
             }
         }
         override fun onTranslate(fromEngine: AbstractChannelEngine?, r: co.timekettle.translation.model.Result<String>?, isFinal: Boolean) {
@@ -820,9 +787,7 @@ class OnlineListenViewModel @Inject constructor(
             DemoConversationEventAdapter.makeTranslatedEvent(r, isFinal, src, dst)?.let { bubbleAssembler.consume(it) }
             publishBubbles()
             if (isFinal) {
-                val now = System.currentTimeMillis(); val tid = currentSpeechMarker
-                if (tid != null && firstMtTimeMs == 0L) { firstMtTimeMs = now; log("MT [final]: $text | speechMarker=$tid MT=${now - vadStartTimeMs}ms") }
-                else log("MT [final]: $text")
+                log("MT [final]: $text")
             }
         }
         override fun onAudioDataReceive(fromEngine: AbstractChannelEngine?, r: co.timekettle.translation.model.Result<String>?, data: ByteArray, channelCount: Int) {
@@ -876,12 +841,6 @@ class OnlineListenViewModel @Inject constructor(
             if (eventName == "online_tts_state") {
                 applyTtsHighlight(args)
                 return
-            }
-            if (eventName == "tts_metadata_received") {
-                val rid = args as? String ?: return; val now = System.currentTimeMillis()
-                if (rid == currentSpeechMarker && firstTtsTimeMs == 0L) {
-                    firstTtsTimeMs = now; log("TTS metadata | speechMarker=$rid 总=${now - vadStartTimeMs}ms ASR=${firstAsrTimeMs - vadStartTimeMs}ms MT=${firstMtTimeMs - vadStartTimeMs}ms")
-                }
             }
         }
 
@@ -961,7 +920,7 @@ class OnlineListenViewModel @Inject constructor(
         blueSessionByChannel.clear()
         blueChunkByChannel.clear()
         _bubbles.value = emptyList()
-        resetSpeech()
+
         resetNetworkStats()
     }
 
@@ -1001,30 +960,13 @@ class OnlineListenViewModel @Inject constructor(
         isRecording = true; audioRecord?.startRecording(); log("录音已开始")
         _captureSampleRate.value = SAMPLE_RATE
         _captureChannels.value = 1
-        vadDetector = VadDetector(sampleRate = SAMPLE_RATE).apply {
-            setCallback(object : VadDetector.Callback {
-                override fun onVadStart() {
-                    val nowMs = System.currentTimeMillis()
-                    resetSpeech()
-                    if (!shouldSendSpeechStartSpeech(nowMs)) {
-                        log("VAD → 开始说话 speechMarker skipped by debounce")
-                        return
-                    }
-                    val m = buildMetadataBytes(); currentSpeechMarker = metadataToSpeechMarker(m)
-                    vadStartTimeMs = nowMs - (vadDetector?.getVadBeginDurationMs() ?: 0)
-                    pendingMetadata = m; log("VAD → 开始说话 speechMarker=$currentSpeechMarker")
-                }
-                override fun onVadEnd() { val tid = currentSpeechMarker ?: return; log("VAD → 停止说话 speechMarker=$tid 持续${System.currentTimeMillis() - vadStartTimeMs}ms") }
-            }); init()
-        }
         recordingThread = Thread({
             val buf = ByteArray(bufferSize)
             while (isRecording && isActiveSession(sessionId)) {
                 val read = audioRecord?.read(buf, 0, buf.size) ?: -1
                 if (read > 0) {
-                    val data = buf.copyOf(read); vadDetector?.pushAudioBytes(data)
-                    val extra = pendingMetadata; if (extra != null) pendingMetadata = null
-                    channel?.pushStreamAudioData(data, 1, extra)
+                    val data = buf.copyOf(read)
+                    channel?.pushStreamAudioData(data, 1, null)
                 }
             }
         }, "$TAG-Recorder").apply { start() }
@@ -1033,8 +975,6 @@ class OnlineListenViewModel @Inject constructor(
 
     fun stopListening() {
         isRecording = false
-        vadDetector?.release()
-        vadDetector = null
         try { audioRecord?.stop(); audioRecord?.release() } catch (_: Exception) {}
         audioRecord = null
         recordingThread?.interrupt()

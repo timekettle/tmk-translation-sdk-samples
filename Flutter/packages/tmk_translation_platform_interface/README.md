@@ -1,5 +1,7 @@
 # tmk_translation_platform_interface
 
+> 以下内容仅记录历史平台接口。使用 1.4.1 时，应用直接依赖 `tmk_translation_flutter`，请参阅[当前 Flutter 示例](../../apps/tmk_translation_demo/README.md)。
+
 Flutter 平台接口包，定义 TMK Translation Flutter 插件的稳定 Dart 契约和共享模型。
 
 ## 职责
